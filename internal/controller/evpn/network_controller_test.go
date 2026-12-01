@@ -10,6 +10,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/ironcore-dev/network-operator/api/core/v1alpha1"
@@ -19,6 +20,30 @@ import (
 )
 
 var _ = Describe("Network Controller", func() {
+	It("waits for a forwarding context when a pinned Network has no attachments", func() {
+		net := &overlayv1alpha1.Network{
+			Name:      "pinned-network",
+			Namespace: metav1.NamespaceDefault,
+			Labels:    map[string]string{evpnv1alpha1.DangerouslySetVNILabel: "54321"},
+		}
+		c := fake.NewClientBuilder().WithScheme(k8sClient.Scheme()).
+			WithIndex(&overlayv1alpha1.NetworkAttachment{}, networkAttachmentNetworkRefKey, func(obj client.Object) []string {
+				return []string{obj.(*overlayv1alpha1.NetworkAttachment).Spec.NetworkRef.Name}
+			}).Build()
+		r := &NetworkReconciler{Client: c, Scheme: c.Scheme()}
+
+		Expect(r.reconcile(ctx, net)).To(Succeed())
+		Expect(net.Status.Conditions).To(ContainElement(SatisfyAll(
+			HaveField("Type", v1alpha1.ReadyCondition),
+			HaveField("Status", metav1.ConditionFalse),
+			HaveField("Reason", v1alpha1.WaitingForDependenciesReason),
+			HaveField("Message", "Waiting for NetworkAttachments to resolve a forwarding context"),
+		)))
+		claims := &poolv1alpha1.ClaimList{}
+		Expect(c.List(ctx, claims, client.InNamespace(net.Namespace))).To(Succeed())
+		Expect(claims.Items).To(BeEmpty())
+	})
+
 	Context("When reconciling a resource", func() {
 		var (
 			key          client.ObjectKey
